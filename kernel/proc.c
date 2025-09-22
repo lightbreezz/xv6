@@ -290,6 +290,8 @@ fork(void)
   np->cwd = idup(p->cwd);
 
   safestrcpy(np->name, p->name, sizeof(p->name));
+  // 子进程继承
+  np->trace_mask = p->trace_mask;
 
   pid = np->pid;
 
@@ -443,6 +445,19 @@ wait(uint64 addr)
     
     // Wait for a child to exit.
     sleep(p, &p->lock);  //DOC: wait-sleep
+  }
+}
+
+// 获取进程数量
+void
+procnum(uint64 *proc_count)
+{
+  *proc_count = 0;
+  struct proc *p;
+  for (p = proc; p < &proc[NPROC]; p++) {
+    if (p->state != UNUSED) {
+      (*proc_count)++;
+    }
   }
 }
 

@@ -80,3 +80,19 @@ kalloc(void)
     memset((char*)r, 5, PGSIZE); // fill with junk
   return (void*)r;
 }
+
+// 遍历kmem中的空闲链表
+// 获取所有的空闲内存
+void
+getfreeMem(uint64 *memcount)
+{
+  *memcount = 0;
+
+  acquire(&kmem.lock);
+  struct run *r = kmem.freelist;
+  while(r){
+    *memcount += PGSIZE;
+    r = r->next;
+  }
+  release(&kmem.lock);
+}
