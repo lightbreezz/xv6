@@ -450,7 +450,7 @@ wait(uint64 addr)
 
 // 获取进程数量
 void
-procnum(uint64 *proc_count)
+get_proc_num(uint64 *proc_count)
 {
   *proc_count = 0;
   struct proc *p;

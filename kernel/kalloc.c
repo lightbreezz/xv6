@@ -84,10 +84,10 @@ kalloc(void)
 // 遍历kmem中的空闲链表
 // 获取所有的空闲内存
 void
-getfreeMem(uint64 *memcount)
+get_free_mem(uint64 *memcount)
 {
   *memcount = 0;
-
+  // 上锁
   acquire(&kmem.lock);
   struct run *r = kmem.freelist;
   while(r){

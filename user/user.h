@@ -24,6 +24,7 @@ char* sbrk(int);
 int sleep(int);
 int uptime(void);
 int trace(int);
+// 需要前向声明
 struct sysinfo;
 int sysinfo(struct sysinfo*);
 

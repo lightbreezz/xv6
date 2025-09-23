@@ -491,8 +491,8 @@ uint64
 sys_sysinfo(void)
 {
   struct sysinfo info;
-  getfreeMem(&info.freemem);
-  procnum(&info.nproc);
+  get_free_mem(&info.freemem);
+  get_proc_num(&info.nproc);
 
   uint64 addr;
   argaddr(0, &addr); // 第一个参数
