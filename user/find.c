@@ -4,20 +4,20 @@
 #include "kernel/stat.h"
 #include "kernel/fs.h"
 
-// 发现这个函数不需要
-// char *fmtname(char *path) 
-
+// 递归查找指定目录下名为 filename 的文件或目录，并打印其路径
 void find(char *path, char *filename) {
   char buf[512], *p; 
   int fd;
   struct dirent de;
   struct stat st;
 
+    // 打开目录
   if ((fd = open(path, 0)) < 0) {
     fprintf(2, "find: cannot open %s\n", path);
     return;
   }
 
+  // 获取文件状态
   if (fstat(fd, &st) < 0) {
     fprintf(2, "find: cannot stat %s\n", path);
     close(fd);
@@ -38,6 +38,7 @@ void find(char *path, char *filename) {
     p = buf + strlen(buf);
     *p++ = '/';
     while (read(fd, &de, sizeof(de)) == sizeof(de)) {
+        // 没有子项目
         if (de.inum == 0) continue;
         // 不查找 . 和 ..
         if (strcmp(de.name, ".") == 0 || strcmp(de.name, "..") == 0)
