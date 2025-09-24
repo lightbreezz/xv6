@@ -46,9 +46,24 @@ sys_sbrk(void)
 
   if(argint(0, &n) < 0)
     return -1;
-  addr = myproc()->sz;
-  if(growproc(n) < 0)
-    return -1;
+
+  struct proc *p = myproc();
+  addr = p->sz; // used for return
+  uint64 oldsz = p->sz;
+  // if(growproc(n) < 0)
+  //   return -1;
+  if (n > 0){
+    // lazy memory allocation
+    p->sz += n;
+  } else if(n < 0){
+    // n < 0, deallocate memory directly
+    if (oldsz + n < 0)
+      return -1;
+    uint64 newsz = uvmdealloc(p->pagetable, oldsz, oldsz + n);
+    if(newsz == 0)
+      return -1;
+    p->sz = newsz;
+  }
   return addr;
 }
 

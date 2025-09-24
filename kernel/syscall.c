@@ -68,6 +68,24 @@ int
 argaddr(int n, uint64 *ip)
 {
   *ip = argraw(n);
+  // 有效映射，直接返回
+  if(walkaddr(myproc()->pagetable, *ip) != 0)
+    return 0;
+  struct proc* p = myproc();
+  void* pa;
+  if(*ip >= PGROUNDUP(p->trapframe->sp) &&
+    *ip < p->sz &&
+    (pa = kalloc()) != 0){
+
+      memset(pa, 0, PGSIZE);
+      if(mappages(p->pagetable, PGROUNDDOWN(*ip), PGSIZE, (uint64)pa, PTE_R | PTE_W | PTE_X | PTE_U) < 0){
+        kfree(pa);
+        return -1;
+      }
+    } else {
+      return -1;
+    }
+      
   return 0;
 }
 

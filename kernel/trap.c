@@ -67,7 +67,25 @@ usertrap(void)
     syscall();
   } else if((which_dev = devintr()) != 0){
     // ok
-  } else {
+  } else if(r_scause() == 13 || r_scause() == 15){
+    // handle page fault
+    uint64 fault_va = r_stval(); // the faulting virtual address
+    void *pa;      // 分配的物理内存地址
+    //  [PGROUNDUP(), naf)
+    if(fault_va >= PGROUNDUP(p->trapframe->sp) 
+    && fault_va < p->sz && (pa = kalloc()) != 0) {  // 防止进程访问超出自己分配空间   利用熔断性质，最后才会分配，条件判断实在太多了
+        // 总是要注意传入的参数 void* ？ uint64
+        memset(pa, 0, PGSIZE);
+        if(mappages(p->pagetable, PGROUNDDOWN(fault_va), PGSIZE, (uint64)pa, PTE_R | PTE_W | PTE_X | PTE_U) < 0){
+          kfree(pa);
+          p->killed = 1;
+        }
+    } else{
+      p->killed = 1;
+      printf("pid %d out of memory\n", p->pid);
+    }
+
+  }else {
     printf("usertrap(): unexpected scause %p pid=%d\n", r_scause(), p->pid);
     printf("            sepc=%p stval=%p\n", r_sepc(), r_stval());
     p->killed = 1;
