@@ -55,6 +55,8 @@ sys_sbrk(void)
 uint64
 sys_sleep(void)
 {
+  backtrace();
+
   int n;
   uint ticks0;
 
@@ -94,4 +96,31 @@ sys_uptime(void)
   xticks = ticks;
   release(&tickslock);
   return xticks;
+}
+
+
+// 执行sigalarm系统调用：定期向进程发出警报
+// sigalarm的第一个参数ticks指定时钟中断的间隔（以时钟滴答数为单位），
+// 第二个参数handler是一个函数指针，指向用户定义的信号处理程序
+uint64
+sys_sigalarm(void)
+{
+  int interval;
+  uint64 handler;
+  if(argint(0, &interval) < 0
+      || argaddr(1, &handler) < 0)
+    return -1;
+
+  myproc()->alarm_interval = interval;
+  myproc()->alarm_handler = handler;
+  
+  return 0;
+}
+
+// 执行sigreturn系统调用：从信号处理程序返回
+uint64
+sys_sigreturn(void) {
+  memmove((void*)myproc()->trapframe, (void*)myproc()->alarm_trapframe, sizeof(struct trapframe));
+  myproc()->in_alarm_handler = 0;
+  return 0;
 }

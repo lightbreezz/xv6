@@ -78,7 +78,22 @@ usertrap(void)
 
   // give up the CPU if this is a timer interrupt.
   if(which_dev == 2)
+  {
+    // 计数器递增
+    ++p->alarm_ticks;
+
+    if(p->alarm_interval > 0 && p->alarm_ticks >= p->alarm_interval && p->in_alarm_handler == 0) {
+      // 保存寄存器到新trapframe
+      // 方便后面处理程序返回时可以使用
+      memmove((void*)p->alarm_trapframe, (void*)p->trapframe, sizeof(struct trapframe)); // 保存当前的trapframe
+      p->trapframe->epc = (uint64)p->alarm_handler; // 让进程执行用户定义的信号处理程序,注意这里用的是64位地址值
+      p->alarm_ticks = 0; // 重置计数器
+      p->in_alarm_handler = 1; // 标记正在处理信号
+    }
+
     yield();
+  }
+    
 
   usertrapret();
 }

@@ -122,6 +122,7 @@ panic(char *s)
   printf(s);
   printf("\n");
   panicked = 1; // freeze uart output from other CPUs
+  backtrace();
   for(;;)
     ;
 }
@@ -131,4 +132,20 @@ printfinit(void)
 {
   initlock(&pr.lock, "pr");
   pr.locking = 1;
+}
+
+// 栈回溯打印返回地址
+// XV6在内核中以页面对齐的地址为每个栈分配一个页面。使用PGROUNDUP(fp) - PGROUNDDOWN(fp) == PGSIZE判断当前的fp是否被分配了一个页面来终止循环。
+void
+backtrace(void)
+{
+  uint64 fp = r_fp(); // 读取栈帧指针
+  while (PGROUNDUP(fp) - PGROUNDDOWN(fp) == PGSIZE) { // 栈帧在一个页面内
+    // 把 fp 当作指针解引用
+    uint64 ret_addr = *(uint64 *)(fp - 8); // 读取返回地址
+    printf("%p\n", ret_addr);
+    // 更新 fp 为上一个栈帧的栈帧指针
+    fp = *(uint64 *)(fp - 16);
+
+  }
 }
