@@ -25,12 +25,21 @@ barrier_init(void)
 static void 
 barrier()
 {
-  // YOUR CODE HERE
-  //
   // Block until all threads have called barrier() and
   // then increment bstate.round.
-  //
-  
+  pthread_mutex_lock(&bstate.barrier_mutex);
+  bstate.nthread++;
+  if (bstate.nthread == nthread) {
+    // 最后一个到达的线程，唤醒其他线程
+    bstate.nthread = 0;
+    bstate.round++;
+    // 告诉其他线程可以继续了
+    pthread_cond_broadcast(&bstate.barrier_cond);
+  } else {
+    // 等待其他线程
+    pthread_cond_wait(&bstate.barrier_cond, &bstate.barrier_mutex);
+  }
+  pthread_mutex_unlock(&bstate.barrier_mutex);
 }
 
 static void *

@@ -15,6 +15,7 @@ struct entry {
 };
 struct entry *table[NBUCKET];
 int keys[NKEYS];
+pthread_mutex_t lock[NBUCKET]; // 每个散列桶一把锁
 int nthread = 1;
 
 double
@@ -50,8 +51,10 @@ void put(int key, int value)
     // update the existing key.
     e->value = value;
   } else {
+    pthread_mutex_lock(&lock[i]); // 加锁
     // the new is new.
     insert(key, value, &table[i], table[i]);
+    pthread_mutex_unlock(&lock[i]); // 解锁
   }
 }
 
@@ -102,6 +105,8 @@ main(int argc, char *argv[])
   pthread_t *tha;
   void *value;
   double t1, t0;
+  for(int i = 0; i < NBUCKET; i++)
+    pthread_mutex_init(&lock[i], NULL);
 
   if (argc < 2) {
     fprintf(stderr, "Usage: %s nthreads\n", argv[0]);
