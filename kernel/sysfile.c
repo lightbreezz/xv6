@@ -484,3 +484,97 @@ sys_pipe(void)
   }
   return 0;
 }
+
+
+uint64
+sys_mmap(void)
+{
+  uint64 addr;
+  int length, prot, flags, fd, offset;
+  struct file *vfile;
+  struct proc *p = myproc();
+  uint64 err = 0xffffffffffffffff; // 用于表示错误的返回值
+
+  if(argaddr(0, &addr) < 0 || argint(1, &length) < 0 ||
+     argint(2, &prot) < 0 || argint(3, &flags) < 0 ||
+     argfd(4, &fd, &vfile) < 0 || argint(5, &offset) < 0)
+    return err;
+
+  // 假设addr始终为零, 可以假定offset为零
+  if(length <= 0 || addr != 0 || offset != 0)
+    return err;
+
+  // 如果文件不可写, 则映射也不可写
+  if(vfile->writable == 0 && (prot & PROT_WRITE) && (flags == MAP_SHARED))
+    // panic("mmap: file not writable");
+    return err;
+
+  if(p->sz + length > MAXVA) // 溢出检查
+    return err;
+
+  // 找到一个空闲的VMA来使用
+  for(int i = 0; i < NVMA; i++) {
+    if(p->vmas[i].is_used == 0) {
+      p->vmas[i].addr = p->sz; 
+      p->vmas[i].length = length;
+      p->vmas[i].prot = prot;
+      p->vmas[i].flags = flags;
+      p->vmas[i].vfd = fd;
+      p->vmas[i].offset = offset;
+      p->vmas[i].file = vfile;
+      p->vmas[i].is_used = 1; // 标记为已使用
+
+      filedup(vfile); // 增加文件引用计数
+      p->sz += length; // 增加进程的地址空间大小
+
+      return p->vmas[i].addr; // 返回映射的起始地址
+      
+    }
+  }
+  return err; // 没有找到空闲的VMA
+}
+
+uint64
+sys_munmap(void)
+{
+  uint64 addr;
+  int length;
+  struct proc *p = myproc();
+  uint64 err = -1; // 用于表示错误的返回值
+
+  if(argaddr(0, &addr) < 0 || argint(1, &length) < 0)
+    return err;
+
+  // 找到对应的VMA
+  int i;
+  for(i = 0; i < NVMA; i++) {
+    if(p->vmas[i].is_used && p->vmas[i].length >= length) {
+      // 开始位置
+      if(p->vmas[i].addr == addr) {
+        p->vmas[i].length -= length;
+        p->vmas[i].addr += length;
+        break;
+      }
+      //结束位置
+      if(addr + length == p->vmas[i].addr + p->vmas[i].length) {
+        p->vmas[i].length -= length;
+        break;
+      }
+    }
+  }
+  if(i == NVMA) // 没有找到对应的VMA
+    return err;
+
+  if(p->vmas[i].flags == MAP_SHARED && (p->vmas[i].prot & PROT_WRITE)) {
+    filewrite(p->vmas[i].file, addr, length);
+  }
+  // 释放内存
+  uvmunmap(p->pagetable, addr, length/PGSIZE, 1);
+
+  // 如果VMA的长度为0, 则释放该VMA
+  if(p->vmas[i].length == 0) {
+    p->vmas[i].is_used = 0;
+    fileclose(p->vmas[i].file); // 关闭文件, 减少引用计数
+  }
+  return 0;
+}

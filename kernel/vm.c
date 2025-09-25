@@ -5,6 +5,11 @@
 #include "riscv.h"
 #include "defs.h"
 #include "fs.h"
+#include "fcntl.h"
+#include "spinlock.h"
+#include "sleeplock.h"
+#include "file.h"
+#include "proc.h"
 
 /*
  * the kernel's page table.
@@ -171,8 +176,10 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
   for(a = va; a < va + npages*PGSIZE; a += PGSIZE){
     if((pte = walk(pagetable, a, 0)) == 0)
       panic("uvmunmap: walk");
+      // continue;
     if((*pte & PTE_V) == 0)
-      panic("uvmunmap: not mapped");
+      // panic("uvmunmap: not mapped");
+      continue;
     if(PTE_FLAGS(*pte) == PTE_V)
       panic("uvmunmap: not a leaf");
     if(do_free){
@@ -305,8 +312,10 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   for(i = 0; i < sz; i += PGSIZE){
     if((pte = walk(old, i, 0)) == 0)
       panic("uvmcopy: pte should exist");
+      // continue;
     if((*pte & PTE_V) == 0)
-      panic("uvmcopy: page not present");
+      // panic("uvmcopy: page not present");
+      continue;
     pa = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte);
     if((mem = kalloc()) == 0)
@@ -428,4 +437,60 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
   } else {
     return -1;
   }
+}
+
+// 处理mmap导致的缺页异常
+// return 0 on success, -1 on failure
+int
+mmap_handler (int va, int cause) {
+  int i;
+  struct proc *p = myproc();
+  for (i = 0; i < NVMA; i++) {
+    if(p->vmas[i].is_used && p->vmas[i].addr <= va && va < p->vmas[i].addr + p->vmas[i].length) {
+      break;
+    }
+  }
+  if(i == NVMA) // 没有找到对应的VMA
+    return -1;
+
+  struct file *vfile = p->vmas[i].file;
+  if(vfile == 0) // 映射的文件为空
+    return -1;
+  if (vfile->readable == 0 && cause == 13)
+  // 读导致的缺页异常 但是映射的文件不可读
+    return -1;
+  if (vfile->writable == 0 && cause == 15)
+  // 写导致的缺页异常 但是映射的文件不可写
+    return -1;
+
+  void *pa = kalloc();
+  if(pa == 0)
+    return -1;
+  memset(pa, 0, PGSIZE);
+
+  begin_op();
+  ilock(vfile->ip);
+  // 物理地址偏移
+  int pa_offest = p->vmas[i].offset + PGROUNDDOWN(va - p->vmas[i].addr);
+  int nbytes = readi(vfile->ip, 0, (uint64)pa, pa_offest, PGSIZE);
+
+  if (nbytes <= 0) {
+    iunlock(vfile->ip);
+    kfree(pa);
+    printf("mmap_handler: readi failed\n");
+    return -1;
+  }
+  iunlock(vfile->ip);
+  end_op();
+  
+  int pte_flags = PTE_U;
+  if(p->vmas[i].prot & PROT_READ) pte_flags |= PTE_R;
+  if(p->vmas[i].prot & PROT_WRITE) pte_flags |= PTE_W;
+  if(p->vmas[i].prot & PROT_EXEC) pte_flags |= PTE_X;
+
+  if(mappages(p->pagetable, PGROUNDDOWN(va), PGSIZE, (uint64)pa, pte_flags) != 0){
+    kfree(pa);
+    return -1;
+  }
+  return 0;
 }

@@ -67,6 +67,17 @@ usertrap(void)
     syscall();
   } else if((which_dev = devintr()) != 0){
     // ok
+  } else if(r_scause() == 15 || r_scause() == 13 ) {
+#ifdef LAB_MMAP
+    uint64 fault_va = r_stval();
+    if (fault_va < p->sz) {
+      if (mmap_handler(fault_va, r_scause()) < 0) {
+        p->killed = 1;
+      }
+    } else {
+      p->killed = 1;
+    }
+#endif
   } else {
     printf("usertrap(): unexpected scause %p pid=%d\n", r_scause(), p->pid);
     printf("            sepc=%p stval=%p\n", r_sepc(), r_stval());

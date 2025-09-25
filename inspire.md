@@ -1,0 +1,29 @@
+# mmap
+
+- `munmap` 调用可能只覆盖 `mmap` 区域的一部分，但您可以认为它取消映射的位置要么在区域起始位置，要么在区域结束位置，要么就是整个区域(但不会在区域中间“打洞”)。
+  - 开始/结束分开判断
+- 惰性地填写页表，以响应页错误。
+  - 修改uvmunmap uvmcopy处理panic
+- 相反，在 `usertrap` 中（或由 `usertrap` 调用）的页面错误处理代码中执行此操作
+  - 分配物理页面，读取文件内容，添加映射关系
+- 记录 `mmap` 创建的虚拟内存范围的地址、长度、权限、文件
+  - 在 `proc` 结构中添加一个 `struct vma` 数组
+  - `struct vma` 包含：起始地址、长度、权限、指向 `struct file` 的指针
+- 在进程的地址空间中找到一个未使用的区域来映射文件，并将VMA添加到进程的映射区域表中。VMA应该包含指向映射文件对应 `struct file` 的指针；`mmap` 应该增加文件的引用计数，以便在文件关闭时结构体不会消失（提示：请参阅 `filedup`）。
+- 分配一页物理内存，将4096字节的相关文件读入该页面，并将其映射到用户地址空间。必须lock/unlock传递给readi的索引结点
+  - 使用ilcok锁定inode
+  - readi 最后一个参数位PGSIZE
+- 找到地址范围的VMA并取消映射指定页面（提示：使用 `uvmunmap`）。如果 `munmap` 删除了先前 `mmap` 的所有页面，它应该减少相应 `struct file` 的引用计数。如果未映射的页面已被修改，并且文件已映射到 `MAP_SHARED`，请将页面写回该文件。查看 `filewrite` 以获得灵感。
+  - 找到地址范围的VMA 开始/结束
+  - 直接写回
+  - uvmunmap取消映射
+  - VMA修改, 调用fileclose减少引用计数
+- 只写回程序实际修改的 `MAP_SHARED` 页面。
+  - filewrite(p->vmas[i].file, addr, length);
+  - exit 全部写入：filewrite(p->vma[i].vfile, p->vma[i].addr, p->vma[i].len);
+- 修改 `exit` 将进程的已映射区域取消映射
+  - 遍历VMA数组的is_used, 调用munmap
+  - 因此freeproc不需要修改
+- 修改 `fork` 以确保子对象具有与父对象相同的映射区域。
+	- 增加VMA的`struct file`的引用计数
+	- 复制VMA数组

@@ -1,0 +1,8 @@
+{
+    "files.associations": {
+        "streambuf": "c",
+        "fcntl.h": "c",
+        "proc.h": "c",
+        "spinlock.h": "c"
+    }
+}

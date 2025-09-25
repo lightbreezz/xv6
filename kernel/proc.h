@@ -82,6 +82,20 @@ struct trapframe {
 
 enum procstate { UNUSED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 
+// xv6内核中没有内存分配器，因此可以声明一个固定大小的VMA数组
+#define NVMA 16
+// 虚拟内存区域结构体
+struct vma {
+  uint64 addr;      // 起始地址
+  int length;    // 长度
+  int prot;      // 权限
+  int flags;     // 标志位
+  int vfd;      // 虚拟文件描述符
+  int offset;   // 文件偏移
+  struct file *file; // 关联的文件指针
+  int is_used;  // VMA是否被使用
+};
+
 // Per-process state
 struct proc {
   struct spinlock lock;
@@ -103,4 +117,6 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+
+  struct vma vmas[NVMA]; // 进程的虚拟内存区域数组
 };

@@ -5,6 +5,9 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+#include "sleeplock.h"
+#include "file.h"
+#include "fcntl.h"
 
 struct cpu cpus[NCPU];
 
@@ -133,6 +136,8 @@ found:
   memset(&p->context, 0, sizeof(p->context));
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
+
+  memset(&p->vmas, 0, sizeof(p->vmas)); // 初始化VMA数组
 
   return p;
 }
@@ -296,6 +301,20 @@ fork(void)
       np->ofile[i] = filedup(p->ofile[i]);
   np->cwd = idup(p->cwd);
 
+  for(i = 0; i < NVMA; ++i) { // 复制父进程的VMA数组
+    if(p->vmas[i].is_used) {
+      np->vmas[i].addr = p->vmas[i].addr;
+      np->vmas[i].length = p->vmas[i].length;
+      np->vmas[i].prot = p->vmas[i].prot;
+      np->vmas[i].flags = p->vmas[i].flags;
+      np->vmas[i].vfd = p->vmas[i].vfd;
+      np->vmas[i].offset = p->vmas[i].offset;
+      np->vmas[i].file = p->vmas[i].file;
+      np->vmas[i].is_used = 1; // 标记为已使用
+      filedup(p->vmas[i].file); // 增加文件引用计数
+    }
+  }
+
   safestrcpy(np->name, p->name, sizeof(p->name));
 
   pid = np->pid;
@@ -350,6 +369,20 @@ exit(int status)
       struct file *f = p->ofile[fd];
       fileclose(f);
       p->ofile[fd] = 0;
+    }
+  }
+
+  // 将进程的已映射区域取消映射
+  // 参考unmap系统调用
+  for(int i = 0; i < NVMA; ++i) {
+    if(p->vmas[i].is_used) {
+      if(p->vmas[i].flags == MAP_SHARED && (p->vmas[i].prot & PROT_WRITE)) {
+        // 现在全部写入
+        filewrite(p->vmas[i].file, p->vmas[i].addr, p->vmas[i].length);
+      }
+      fileclose(p->vmas[i].file);
+      uvmunmap(p->pagetable, p->vmas[i].addr, p->vmas[i].length / PGSIZE, 1);
+      p->vmas[i].is_used = 0;
     }
   }
 
