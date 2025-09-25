@@ -283,6 +283,40 @@ create(char *path, short type, short major, short minor)
   return ip;
 }
 
+
+uint64
+sys_symlink(void)
+{
+  char target[MAXPATH], linkpath[MAXPATH];
+  struct inode *ip;
+
+  if(argstr(0, target, MAXPATH) < 0 || argstr(1, linkpath, MAXPATH) < 0)
+    return -1;
+  // printf("symlink target: %s, linkpath: %s\n", target, linkpath);
+
+  begin_op();
+  // 分配一个inode节点
+  // 返回时已经加锁
+  if((ip = create(linkpath, T_SYMLINK, 0, 0)) == 0){
+    end_op();
+    return -1;
+  }
+  // printf("symlink: create inode success\n");
+
+  // ilock(ip);
+  // 将符号链接的内容写入到新创建的inode中
+  if(writei(ip, 0, (uint64)target, 0, strlen(target)) != strlen(target)){
+    iunlockput(ip);
+    end_op();
+    return -1;
+  }
+  iunlockput(ip);
+  end_op();
+  // printf("symlink: write target to inode success\n");
+
+  return 0;
+}
+
 uint64
 sys_open(void)
 {
@@ -304,11 +338,32 @@ sys_open(void)
       return -1;
     }
   } else {
-    if((ip = namei(path)) == 0){
-      end_op();
-      return -1;
+    int link_depth = 0;
+    while (1) {
+      if ((ip = namei(path)) == 0) {
+        end_op();
+        return -1;
+      }
+      ilock(ip);
+      if (ip->type == T_SYMLINK && (omode & O_NOFOLLOW) == 0) {
+        // 读取符号链接的内容
+        link_depth++;
+        if (link_depth > MAX_SYMLINK_DEPTH) {
+          // 超过最大符号链接深度，返回错误
+          iunlockput(ip);
+          end_op();
+          return -1;
+        }
+        if (readi(ip, 0, (uint64)path, 0, MAXPATH) < 0) {
+          iunlockput(ip);
+          end_op();
+          return -1;
+        }
+        iunlockput(ip);
+      } else {
+        break; // 不是符号链接，跳出循环
+      }
     }
-    ilock(ip);
     if(ip->type == T_DIR && omode != O_RDONLY){
       iunlockput(ip);
       end_op();
@@ -321,6 +376,39 @@ sys_open(void)
     end_op();
     return -1;
   }
+
+  // if(ip->type == T_SYMLINK) {
+  //   // 处理符号链接
+  //   if(omode & O_NOFOLLOW) {
+  //     // 如果设置了O_NOFOLLOW标志，则不跟随符号链接，直接返回错误
+  //     iunlockput(ip);
+  //     end_op();
+  //     return -1;
+  //   }
+  //   for (int i = 0; i < MAX_SYMLINK_DEPTH; i++) {
+  //     if(readi(ip, 0, (uint64)path, 0, MAXPATH) < 0) {
+  //       iunlockput(ip);
+  //       end_op();
+  //       return -1;
+  //     }
+  //     iunlockput(ip);
+  //     // 解析新的路径
+  //     if((ip = namei(path)) == 0){
+  //       end_op();
+  //       return -1;
+  //     }
+  //     ilock(ip);
+  //     if(ip->type != T_SYMLINK) {
+  //       break; // 不是符号链接，跳出循环
+  //     }
+  //   }
+  //   if(ip->type == T_SYMLINK) {
+  //     // 超过最大符号链接深度，返回错误
+  //     iunlockput(ip);
+  //     end_op();
+  //     return -1;
+  //   }
+  // }
 
   if((f = filealloc()) == 0 || (fd = fdalloc(f)) < 0){
     if(f)

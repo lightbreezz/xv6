@@ -24,9 +24,13 @@ struct superblock {
 
 #define FSMAGIC 0x10203040
 
-#define NDIRECT 12
+#define NDIRECT 11
 #define NINDIRECT (BSIZE / sizeof(uint))
-#define MAXFILE (NDIRECT + NINDIRECT)
+#define N2INDIRECT ( (BSIZE / sizeof(uint)) * (BSIZE / sizeof(uint)) )
+#define MAXFILE (NDIRECT + NINDIRECT + N2INDIRECT)
+// 每个块的地址数
+#define NADDR1BLOCK (BSIZE / sizeof(uint))
+
 
 // On-disk inode structure
 struct dinode {
@@ -35,7 +39,7 @@ struct dinode {
   short minor;          // Minor device number (T_DEVICE only)
   short nlink;          // Number of links to inode in file system
   uint size;            // Size of file (bytes)
-  uint addrs[NDIRECT+1];   // Data block addresses
+  uint addrs[NDIRECT+2];   // Data block addresses, 现在有13个块
 };
 
 // Inodes per block.

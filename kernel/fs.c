@@ -401,6 +401,33 @@ bmap(struct inode *ip, uint bn)
     return addr;
   }
 
+  bn -= NINDIRECT;
+
+  if (bn < N2INDIRECT) {
+    int L2_idx = bn / NADDR1BLOCK;    // 二级间接块
+    int L1_idx = bn % NADDR1BLOCK;    // 一级间接块
+    // 先取二级间接块
+    if ((addr = ip->addrs[NDIRECT + 1]) == 0)
+      ip->addrs[NDIRECT + 1] = addr = balloc(ip->dev);
+    bp = bread(ip->dev, addr);
+    a = (uint *)bp->data;
+    // 取一级间接块
+    if ((addr = a[L2_idx]) == 0) {
+      a[L2_idx] = addr = balloc(ip->dev);
+      log_write(bp);  
+    }
+    brelse(bp);
+    // 取数据块
+    bp = bread(ip->dev, addr);
+    a = (uint *)bp->data;
+    if ((addr = a[L1_idx]) == 0) {
+      a[L1_idx] = addr = balloc(ip->dev);
+      log_write(bp);  
+    }
+    brelse(bp);
+    return addr;
+  }
+
   panic("bmap: out of range");
 }
 
@@ -430,6 +457,28 @@ itrunc(struct inode *ip)
     brelse(bp);
     bfree(ip->dev, ip->addrs[NDIRECT]);
     ip->addrs[NDIRECT] = 0;
+  }
+
+  if (ip->addrs[NDIRECT + 1]) {
+    // 先释放二级间接块
+    bp = bread(ip->dev, ip->addrs[NDIRECT + 1]);
+    a = (uint *)bp->data;
+    for (i = 0; i < NADDR1BLOCK; i++) {
+      if (a[i]) {
+        // 再释放一级间接块
+        struct buf *bp1 = bread(ip->dev, a[i]);
+        uint *a1 = (uint *)bp1->data;
+        for (j = 0; j < NADDR1BLOCK; j++) {
+          if (a1[j])
+            bfree(ip->dev, a1[j]);
+        }
+        brelse(bp1);
+        bfree(ip->dev, a[i]);
+      }
+    }
+    brelse(bp);
+    bfree(ip->dev, ip->addrs[NDIRECT + 1]);
+    ip->addrs[NDIRECT + 1] = 0;
   }
 
   ip->size = 0;
