@@ -96,13 +96,37 @@ int
 e1000_transmit(struct mbuf *m)
 {
   //
-  // Your code here.
-  //
   // the mbuf contains an ethernet frame; program it into
   // the TX descriptor ring so that the e1000 sends it. Stash
   // a pointer so that it can be freed after sending.
   //
-  
+  acquire(&e1000_lock);
+  // mbuf idx
+  uint32 tx_idx = regs[E1000_TDT];
+  // `struct tx_desc`描述描述符格式。
+  struct tx_desc *desc = &tx_ring[tx_idx];
+  // E1000没有完成之前的传输请求，返回错误
+  if ((desc->status & E1000_TXD_STAT_DD) == 0) {
+    release(&e1000_lock);
+    return -1;
+  }
+  // 清空mbuf
+  if(tx_mbufs[tx_idx]) {
+     mbuffree(tx_mbufs[tx_idx]);
+      tx_mbufs[tx_idx] = 0;
+  }
+  //  填充buffer
+  desc->addr = (uint64) m->head;
+  desc->length = m->len;
+  desc->cmd = E1000_TXD_CMD_RS | E1000_TXD_CMD_EOP; // frame end and report status
+  desc->status = 0;   // 还没有任何状态
+  // mbuf与文件描述符关联
+  tx_mbufs[tx_idx] = m;
+
+  // 更新下一个mbuf idx
+  regs[E1000_TDT] = (tx_idx + 1) % TX_RING_SIZE;
+  release(&e1000_lock);
+
   return 0;
 }
 
@@ -110,11 +134,31 @@ static void
 e1000_recv(void)
 {
   //
-  // Your code here.
-  //
   // Check for packets that have arrived from the e1000
   // Create and deliver an mbuf for each packet (using net_rx()).
   //
+  // poll 轮询
+  while (1)
+  {
+     /* 为刚接收的 packet 腾出空间 */
+    uint32 rx_idx = (regs[E1000_RDT] + 1) % RX_RING_SIZE;
+    struct rx_desc *desc = &rx_ring[rx_idx];
+    // 没有需要发送的数据包
+    if ((desc->status & E1000_RXD_STAT_DD) == 0)
+      break;
+
+    rx_mbufs[rx_idx]->len = desc->length;
+    net_rx(rx_mbufs[rx_idx]);   // 送到网络栈处理
+
+    rx_mbufs[rx_idx] = mbufalloc(0); // 分配新的mbuf
+    if (!rx_mbufs[rx_idx])
+      panic("e1000");
+    desc->addr = (uint64) rx_mbufs[rx_idx]->head;
+    desc->status = 0; // 清除状态位
+
+    regs[E1000_RDT] = rx_idx; // 更新RDT
+  }
+  
 }
 
 void
