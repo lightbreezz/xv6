@@ -121,6 +121,25 @@ found:
     return 0;
   }
 
+  // 初始化进程的内核页表
+  p->k_pagetable = proc_vminit();
+  //  记得检查错误
+  if(p->k_pagetable == 0){
+    freeproc(p);
+    release(&p->lock);
+    return 0;
+  }
+
+  // Allocate a page for the process's kernel stack.
+  // Map it high in memory, followed by an invalid
+  // guard page.
+  char *pa = kalloc();
+  if(pa == 0)
+    panic("kalloc");
+  uint64 va = KSTACK((int) (p - proc));
+  vmmap(p->k_pagetable, va, (uint64)pa, PGSIZE, PTE_R | PTE_W);
+  p->kstack = va; // 后面需要释放
+
   // Set up new context to start executing at forkret,
   // which returns to user space.
   memset(&p->context, 0, sizeof(p->context));
@@ -142,6 +161,17 @@ freeproc(struct proc *p)
   if(p->pagetable)
     proc_freepagetable(p->pagetable, p->sz);
   p->pagetable = 0;
+  // 对照前面的allocproc，释放相关资源
+  // 解除内核页表映射
+  // do_free = 1 : free the physical memory.
+  if(p->kstack)
+    uvmunmap(p->k_pagetable, p->kstack, 1, 1);
+  // 释放内核栈
+  p->kstack = 0;
+  // 释放内核页表
+  if(p->k_pagetable)
+    proc_freekpagetable(p->k_pagetable);
+  
   p->sz = 0;
   p->pid = 0;
   p->parent = 0;
@@ -195,6 +225,7 @@ proc_freepagetable(pagetable_t pagetable, uint64 sz)
   uvmfree(pagetable, sz);
 }
 
+
 // a user program that calls exec("/init")
 // od -t xC initcode
 uchar initcode[] = {
@@ -220,6 +251,9 @@ userinit(void)
   // and data into it.
   uvminit(p->pagetable, initcode, sizeof(initcode));
   p->sz = PGSIZE;
+  // 复制到内核页表
+  // 得记得，否则会出现 Trapframe not mapped 的错误
+  u2kvmcopy(p->pagetable, p->k_pagetable, 0, p->sz);
 
   // prepare for the very first "return" from kernel to user.
   p->trapframe->epc = 0;      // user program counter
@@ -243,11 +277,24 @@ growproc(int n)
 
   sz = p->sz;
   if(n > 0){
+    // 不能超过PLIC
+    if (PGROUNDUP(sz + n) >= PLIC){
+      return -1;
+    }
+
     if((sz = uvmalloc(p->pagetable, sz, sz + n)) == 0) {
       return -1;
     }
+    // sz = sz + n
+    if(u2kvmcopy(p->pagetable, p->k_pagetable, sz - n, sz) < 0) { 
+      return -1;
+    }
+
   } else if(n < 0){
+    uint64 old_sz = sz;
     sz = uvmdealloc(p->pagetable, sz, sz + n);
+    // 解除内核页表映射，好像不需要
+    vmdealloc(p->k_pagetable, old_sz, sz, 0);
   }
   p->sz = sz;
   return 0;
@@ -274,6 +321,13 @@ fork(void)
     return -1;
   }
   np->sz = p->sz;
+
+  // 复制到新进程的内核页表
+  if(u2kvmcopy(np->pagetable, np->k_pagetable, 0, np->sz) < 0){
+    freeproc(np);
+    release(&np->lock);
+    return -1;
+  }
 
   np->parent = p;
 
@@ -473,11 +527,18 @@ scheduler(void)
         // before jumping back to us.
         p->state = RUNNING;
         c->proc = p;
+
+        // 加载进程的页表到STAP寄存器
+        proc_vminithart(p->k_pagetable);
+
         swtch(&c->context, &p->context);
 
-        // Process is done running for now.
+        // Process is done running for now!!
         // It should have changed its p->state before coming back.
         c->proc = 0;
+
+        // 重新加载内核页表
+        kvminithart();
 
         found = 1;
       }

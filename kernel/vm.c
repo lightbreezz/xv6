@@ -5,6 +5,8 @@
 #include "riscv.h"
 #include "defs.h"
 #include "fs.h"
+#include "spinlock.h"
+#include "proc.h"
 
 /*
  * the kernel's page table.
@@ -53,6 +55,14 @@ void
 kvminithart()
 {
   w_satp(MAKE_SATP(kernel_pagetable));
+  sfence_vma();
+}
+
+// 加载进程的页表到STAP寄存器
+void
+proc_vminithart(pagetable_t pagetable)
+{
+  w_satp(MAKE_SATP(pagetable));
   sfence_vma();
 }
 
@@ -131,8 +141,8 @@ kvmpa(uint64 va)
   uint64 off = va % PGSIZE;
   pte_t *pte;
   uint64 pa;
-  
-  pte = walk(kernel_pagetable, va, 0);
+
+  pte = walk(myproc()->k_pagetable, va, 0);
   if(pte == 0)
     panic("kvmpa");
   if((*pte & PTE_V) == 0)
@@ -140,6 +150,7 @@ kvmpa(uint64 va)
   pa = PTE2PA(*pte);
   return pa+off;
 }
+
 
 // Create PTEs for virtual addresses starting at va that refer to
 // physical addresses starting at pa. va and size might not
@@ -165,6 +176,60 @@ mappages(pagetable_t pagetable, uint64 va, uint64 size, uint64 pa, int perm)
     pa += PGSIZE;
   }
   return 0;
+}
+
+// 映射页表
+void
+vmmap(pagetable_t pagetable, uint64 va, uint64 pa, uint64 sz, int perm)
+{
+  if(mappages(pagetable, va, sz, pa, perm) != 0){
+    printf("vmmap failed: pagetable=%p va=%p pa=%p sz=%p perm=%x\n", pagetable, va, pa, sz, perm);
+    panic("vmmap");
+  }
+}
+    
+pagetable_t
+kvmcreate()
+{
+  return uvmcreate();
+}
+
+// 返回0表示创建失败
+pagetable_t
+proc_vminit()
+{
+  // 注意：这里创建方式与kvminit不同
+  pagetable_t pagetable = kvmcreate();
+  // 返回0表示创建失败
+  if (pagetable == 0)
+    return 0;
+
+  // uart registers
+  vmmap(pagetable, UART0, UART0, PGSIZE, PTE_R | PTE_W);
+
+  // virtio mmio disk interface
+  vmmap(pagetable, VIRTIO0, VIRTIO0, PGSIZE, PTE_R | PTE_W);
+
+  // CLINT
+  //scause 0x000000000000000d
+  // sepc=0x0000000080006650 stval=0x0000000000000024
+  // panic: kerneltrap
+  // vmmap(pagetable, CLINT, CLINT, 0x10000, PTE_R | PTE_W);
+
+  // PLIC
+  vmmap(pagetable, PLIC, PLIC, 0x400000, PTE_R | PTE_W);
+
+  // map kernel text executable and read-only.
+  vmmap(pagetable, KERNBASE, KERNBASE, (uint64)etext-KERNBASE, PTE_R | PTE_X);
+
+  // map kernel data and the physical RAM we'll make use of.
+  vmmap(pagetable, (uint64)etext, (uint64)etext, PHYSTOP-(uint64)etext, PTE_R | PTE_W);
+
+  // map the trampoline for trap entry/exit to
+  // the highest virtual address in the kernel.
+  vmmap(pagetable, TRAMPOLINE, (uint64)trampoline, PGSIZE, PTE_R | PTE_X);
+  
+  return pagetable;
 }
 
 // Remove npages of mappings starting from va. va must be
@@ -269,6 +334,21 @@ uvmdealloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz)
   return newsz;
 }
 
+// 内核页表释放无需 free
+uint64
+vmdealloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, uint64 do_free)
+{
+  if(newsz >= oldsz)
+    return oldsz;
+
+  if(PGROUNDUP(newsz) < PGROUNDUP(oldsz)){
+    int npages = (PGROUNDUP(oldsz) - PGROUNDUP(newsz)) / PGSIZE;
+    uvmunmap(pagetable, PGROUNDUP(newsz), npages, do_free);
+  }
+
+  return newsz;
+}
+
 // Recursively free page-table pages.
 // All leaf mappings must already have been removed.
 void
@@ -287,6 +367,62 @@ freewalk(pagetable_t pagetable)
     }
   }
   kfree((void*)pagetable);
+}
+
+// 释放内核页表
+// 释放页表，而不必释放叶子物理内存页面。
+// 因此只需要修改pte条目
+void 
+proc_freekpagetable(pagetable_t kpagetable)
+{
+  // freewalk
+  for (int i = 0; i < 512; i++) {
+    pte_t pte = kpagetable[i];
+    // 页表有效
+    if(pte & PTE_V){
+      if((pte & (PTE_R|PTE_W|PTE_X)) == 0){
+        // 递归非叶子节点
+        uint64 child = PTE2PA(pte);
+        proc_freekpagetable((pagetable_t)child);
+        kpagetable[i] = 0;
+      }
+    }
+  }
+  kfree((void*)kpagetable);
+}
+
+// print the pagetable
+// 用于递归
+// pagetable 是传进来的页表，level表示层级
+void
+_vmprint(pagetable_t pagetable, int level)
+{
+// there are 2^9 = 512 PTEs in a page table.
+  for(int i = 0; i < 512; i++){
+    pte_t pte = pagetable[i];
+    // 页表有效
+    if(pte & PTE_V){
+      for (int j = 0; j < level; j++){
+        if (j) printf(" ");
+        printf("..");
+      }
+      uint64 child = PTE2PA(pte);
+      printf("%d: pte %p pa %p\n", i, pte, child);
+      
+      // 递归非叶子节点
+      if((pte & (PTE_R|PTE_W|PTE_X)) == 0){
+        _vmprint((pagetable_t)child, level+1);
+      }
+      
+    } 
+  }
+}
+
+// 可以从level=1开始，0也可以
+void
+vmprint(pagetable_t pagetable){
+  printf("page table %p\n", pagetable);
+  _vmprint(pagetable, 1);
 }
 
 // Free user memory pages,
@@ -348,6 +484,37 @@ uvmclear(pagetable_t pagetable, uint64 va)
   *pte &= ~PTE_U;
 }
 
+// 从用户页表复制到内核页表
+int
+u2kvmcopy(pagetable_t old, pagetable_t new, uint64 start, uint64 end)
+{
+  pte_t *pte;
+  uint64 pa, i;
+  uint flags;
+  start = PGROUNDUP(start);
+  end = PGROUNDUP(end);
+
+  for(i = start; i < end; i += PGSIZE){
+    if((pte = walk(old, i, 0)) == 0)
+      panic("uvmcopy: pte should exist");
+    if((*pte & PTE_V) == 0)
+      panic("uvmcopy: page not present");
+    pa = PTE2PA(*pte);
+    // 去掉用户权限
+    flags = PTE_FLAGS(*pte) & (~PTE_U);
+
+    if(mappages(new, i, PGSIZE, pa, flags) != 0)
+      goto err;
+  }
+  return 0;
+
+ err:
+ // 无需释放物理内存
+  uvmunmap(new, start, (i - start)/ PGSIZE, 0);
+  return -1;
+}
+
+
 // Copy from kernel to user.
 // Copy len bytes from src to virtual address dstva in a given page table.
 // Return 0 on success, -1 on error.
@@ -379,6 +546,12 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 int
 copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len)
 {
+  return copyin_new(pagetable, dst, srcva, len);
+}
+/*
+int
+copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len)
+{
   uint64 n, va0, pa0;
 
   while(len > 0){
@@ -397,11 +570,19 @@ copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len)
   }
   return 0;
 }
+*/
 
 // Copy a null-terminated string from user to kernel.
 // Copy bytes to dst from virtual address srcva in a given page table,
 // until a '\0', or max.
 // Return 0 on success, -1 on error.
+int
+copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
+{
+  return copyinstr_new(pagetable, dst, srcva, max);
+}
+
+/*
 int
 copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
 {
@@ -440,3 +621,4 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
     return -1;
   }
 }
+*/
